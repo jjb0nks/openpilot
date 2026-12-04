@@ -10,9 +10,9 @@ import random
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.map_smoothing import (
   NO_CURVE_VELOCITY, smooth_target_velocities,
 )
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_target import vision_output_target
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_target import hybrid_max_curvature, vision_output_target
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_handoff import (
-  MAX_VISION_RAISE, VISION_HORIZON, handoff_map_target,
+  HANDOFF_DISTANCE, MAX_VISION_RAISE, handoff_map_target,
 )
 
 LAT_A = 2.0
@@ -103,22 +103,54 @@ class TestMapSmoothing:
 
 
 class TestVisionHandoff:
-  def test_curve_beyond_camera_keeps_map(self):
-    v_ego = 20.0
-    far = v_ego * VISION_HORIZON + 10
-    assert handoff_map_target(14.0, 18.0, True, far, v_ego) == 14.0
+  def test_curve_beyond_handoff_distance_keeps_map(self):
+    assert handoff_map_target(14.0, 18.0, True, HANDOFF_DISTANCE + 10) == 14.0
+
+  def test_gate_is_distance_not_time(self):
+    # 92 m used to be inside the gate at 41 mph (5 s); it is now outside whatever the speed
+    assert handoff_map_target(14.0, 18.0, True, 92.0) == 14.0
+    assert handoff_map_target(14.0, 18.0, True, HANDOFF_DISTANCE) == 18.0
 
   def test_vision_raises_map_when_it_sees_the_curve(self):
-    assert handoff_map_target(14.0, 17.0, True, 50.0, 20.0) == 17.0
+    assert handoff_map_target(14.0, 17.0, True, 40.0) == 17.0
 
   def test_raise_is_capped(self):
-    assert handoff_map_target(14.0, 40.0, True, 50.0, 20.0) == 14.0 + MAX_VISION_RAISE
+    assert handoff_map_target(14.0, 40.0, True, 40.0) == 14.0 + MAX_VISION_RAISE
 
   def test_vision_never_lowers_map_target(self):
-    assert handoff_map_target(14.0, 10.0, True, 50.0, 20.0) == 14.0
+    assert handoff_map_target(14.0, 10.0, True, 40.0) == 14.0
 
   def test_no_raise_when_vision_sees_no_curve(self):
-    assert handoff_map_target(14.0, 255.0, False, 50.0, 20.0) == 14.0
+    assert handoff_map_target(14.0, 255.0, False, 40.0) == 14.0
+
+
+class TestHybridCurvature:
+  R = 50.0  # m, curve radius used in these tests
+
+  def test_constant_speed_matches_plain_curvature(self):
+    v = 15.0
+    rate = [0.0] * 20 + [v / self.R] * 13
+    assert abs(hybrid_max_curvature(rate, [v] * 33, v) - 1 / self.R) < 1e-9
+
+  def test_predicted_braking_reads_the_real_curve(self):
+    # model expects slowing from 20 to 12 m/s before a 50 m curve; yaw rate there = 12 / 50
+    v_ego, v_curve = 20.0, 12.0
+    vel = [20.0 - 8.0 * i / 20 for i in range(21)] + [v_curve] * 12
+    rate = [0.0] * 21 + [v_curve / self.R] * 12
+    assert abs(hybrid_max_curvature(rate, vel, v_ego) - 1 / self.R) < 1e-9
+    # the current formula, lat acc / v_ego^2, under-reads it by (12/20)^2
+    old = max(r * v for r, v in zip(rate, vel, strict=True)) / v_ego ** 2
+    assert old < 0.4 / self.R
+
+  def test_predicted_speed_up_is_not_trusted(self):
+    # model expects speeding up from 10 to 14 m/s: curvature uses the current 10 m/s, not 14
+    v_ego = 10.0
+    rate = [14.0 / self.R] * 33
+    assert abs(hybrid_max_curvature(rate, [14.0] * 33, v_ego) - 14.0 / (self.R * v_ego)) < 1e-9
+
+  def test_low_speed_floor_and_empty(self):
+    assert hybrid_max_curvature([0.2], [0.0], 0.0) == 0.2
+    assert hybrid_max_curvature([], [], 10.0) == 0.0
 
 
 class TestVisionCurveSpeedTarget:

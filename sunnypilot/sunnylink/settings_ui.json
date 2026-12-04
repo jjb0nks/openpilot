@@ -1010,6 +1010,19 @@
               ]
             },
             {
+              "key": "SmartCruiseControlVisionCurvatureCorrection",
+              "widget": "toggle",
+              "title": "Vision Curvature Correction",
+              "description": "Read each curve from the speed the driving model expects at that curve rather than the current speed, so curves you are about to brake for aren't read as gentler than they are. Expected speed-ups are ignored.",
+              "visibility": [
+                {
+                  "type": "param",
+                  "key": "SmartCruiseControlVision",
+                  "equals": true
+                }
+              ]
+            },
+            {
               "key": "SmartCruiseControlMap",
               "widget": "toggle",
               "title": "Map",
@@ -1138,7 +1151,7 @@
               "key": "SmartCruiseControlMapVisionHandoff",
               "widget": "toggle",
               "title": "Hand Off Close Curves to Vision",
-              "description": "Map still slows the car early for curves ahead. Once the curve is within about 5 seconds and Vision sees it too, Vision's speed can raise the map's target by up to about 10 mph. Requires both Map and Vision.",
+              "description": "Map still slows the car early for curves ahead. Once the curve is within about 50 m (165 ft) and Vision sees it too, Vision's speed can raise the map's target by up to about 10 mph. Requires both Map and Vision.",
               "visibility": [
                 {
                   "type": "param",

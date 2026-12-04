@@ -41,4 +41,4 @@ class SmartCruiseControl:
     if self.vision_handoff and self.map.is_active and self.vision.enabled:
       self.map.output_v_target = handoff_map_target(self.map.output_v_target, self.vision.output_v_target,
                                                     self.vision.state in HANDOFF_VISION_STATES,
-                                                    self.map.target_distance, v_ego)
+                                                    self.map.target_distance)

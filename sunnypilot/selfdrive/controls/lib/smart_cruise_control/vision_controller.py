@@ -13,7 +13,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_target import vision_output_target
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_target import hybrid_max_curvature, vision_output_target
 
 VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.VisionState
 
@@ -63,6 +63,7 @@ class SmartCruiseControlVision:
     self.is_active = False
     self.enabled = self.params.get_bool("SmartCruiseControlVision")
     self.curve_speed_target = self.params.get_bool("SmartCruiseControlVisionCurveSpeedTarget")
+    self.curvature_correction = self.params.get_bool("SmartCruiseControlVisionCurvatureCorrection")
     self.v_cruise_setpoint = 0.
 
     self.state = VisionState.disabled
@@ -83,6 +84,7 @@ class SmartCruiseControlVision:
     if self.frame % int(PARAMS_UPDATE_PERIOD / DT_MDL) == 0:
       self.enabled = self.params.get_bool("SmartCruiseControlVision")
       self.curve_speed_target = self.params.get_bool("SmartCruiseControlVisionCurveSpeedTarget")
+      self.curvature_correction = self.params.get_bool("SmartCruiseControlVisionCurvatureCorrection")
 
   def _update_calculations(self, sm: messaging.SubMaster) -> None:
     if not self.long_enabled:
@@ -99,10 +101,14 @@ class SmartCruiseControlVision:
 
       # get the maximum curve based on the current velocity
       v_ego = max(self.v_ego, 0.1)  # ensure a value greater than 0 for calculations
-      max_curve = self.max_pred_lat_acc / (v_ego**2)
+      if self.curvature_correction:
+        # curvature from each point's own predicted speed (see vision_target.py)
+        max_curve = hybrid_max_curvature(rate_plan, vel_plan, v_ego)
+      else:
+        max_curve = self.max_pred_lat_acc / (v_ego**2)
 
       # Get the target velocity for the maximum curve
-      self.v_target = (_A_LAT_REG_MAX / max_curve) ** 0.5
+      self.v_target = (_A_LAT_REG_MAX / max(max_curve, 1e-5)) ** 0.5
 
   def _update_state_machine(self) -> tuple[bool, bool]:
     # ENABLED, ENTERING, TURNING, LEAVING, OVERRIDING

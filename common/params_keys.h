@@ -273,6 +273,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SmartCruiseControlMapSmoothing", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"SmartCruiseControlMapVisionHandoff", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SmartCruiseControlVision", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"SmartCruiseControlVisionCurvatureCorrection", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SmartCruiseControlVisionCurveSpeedTarget", {PERSISTENT | BACKUP, BOOL, "0"}},
 
     // Torque lateral control custom params
