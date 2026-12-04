@@ -1,5 +1,6 @@
 import json
 import math
+import os
 import platform
 
 from cereal import custom
@@ -9,6 +10,7 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.navd.helpers import coordinate_from_param, Coordinate
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.map_smoothing import smooth_target_velocities
 
 MapState = VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.MapState
 
@@ -26,6 +28,43 @@ TARGET_OFFSET = 1.0  # seconds - This controls how soon before the curve you rea
                      # done to keep the distance calculations consistent but results in the offset actually being less
                      # time than specified depending on how much of a speed differential there is between v_ego and the
                      # target velocity.
+DEFAULT_TARGET_LAT_ACCEL = 2.0  # m/s^2, mapd's default when MapTargetLatA is not set
+
+# Braking model for cars whose set speed is driven by cruise buttons (ICBM). Measured on a Hyundai Ioniq 5 (CAN FD):
+# the stock cruise asks for about -0.17 m/s^2 per mph above the set speed, capped at -1.0 m/s^2, the car delivers
+# that request regardless of road grade, and braking takes about 1 s to build after the first button press.
+# Both are settable (SmartCruiseControlMapIcbmBrakeAccel, SmartCruiseControlMapIcbmResponseDelay); these are defaults.
+ICBM_BRAKE_ACCEL_DEFAULT = 1.0     # m/s^2, strongest braking the stock cruise requests when the set speed drops
+ICBM_RESPONSE_DELAY_DEFAULT = 1.0  # s, from the target dropping to the car braking noticeably
+ICBM_BRAKE_ACCEL_LIMITS = (0.3, 3.0)
+ICBM_RESPONSE_DELAY_LIMITS = (0.0, 5.0)
+
+
+def read_float_param(params: Params, key: str, default: float, limits: tuple[float, float]) -> float:
+  """Float param clipped to limits, or the default when unset or invalid."""
+  try:
+    value = float(params.get(key))
+  except (TypeError, ValueError):
+    return default
+  if not math.isfinite(value):
+    return default
+  return min(max(value, limits[0]), limits[1])
+
+
+def read_target_lat_accel(params: Params) -> float:
+  """Lateral acceleration mapd uses for its target velocities.
+
+  mapd reads this from its own persistent param file at startup (it is not a
+  registered openpilot param), so read the same file and fall back to mapd's default.
+  """
+  try:
+    with open(os.path.join(params.get_param_path(), "MapTargetLatA")) as f:
+      value = float(json.loads(f.read()))
+    if math.isfinite(value) and value > 0:
+      return value
+  except (OSError, ValueError, TypeError):
+    pass
+  return DEFAULT_TARGET_LAT_ACCEL
 
 
 def velocities_from_param(param: str, params: Params):
@@ -70,8 +109,9 @@ class SmartCruiseControlMap:
   output_v_target: float = V_CRUISE_UNSET
   output_a_target: float = 0.
 
-  def __init__(self):
+  def __init__(self, button_control: bool = False):
     self.params = Params()
+    self.button_control = button_control  # set speed is driven by cruise buttons (ICBM)
     self.mem_params = Params("/dev/shm/params") if platform.system() != "Darwin" else self.params
     self.enabled = self.params.get_bool("SmartCruiseControlMap")
     self.long_enabled = False
@@ -82,10 +122,47 @@ class SmartCruiseControlMap:
     self.v_cruise = 0
     self.target_lat = 0.0
     self.target_lon = 0.0
+    self.target_distance = 0.0  # m, straight-line distance to the point that sets v_target
     self.frame = -1
 
+    self.smoothing = self.params.get_bool("SmartCruiseControlMapSmoothing")
+    self._read_icbm_braking()
+    self.target_lat_accel = read_target_lat_accel(self.params)
+    self._velocities_raw = None
+    self._velocities_smoothing = None
+
     self.last_position = coordinate_from_param("LastGPSPosition", self.mem_params) or Coordinate(0.0, 0.0)
-    self.target_velocities = velocities_from_param("MapTargetVelocities", self.mem_params) or []
+    self.target_velocities = []
+    self._load_target_velocities()
+
+  def _load_target_velocities(self) -> None:
+    """Load mapd's target velocities, smoothing them when enabled.
+
+    Smoothing is only recomputed when mapd publishes a new list or a setting changes.
+    """
+    raw = self.mem_params.get("MapTargetVelocities")
+    if raw == self._velocities_raw and self.smoothing == self._velocities_smoothing:
+      return
+    self._velocities_raw = raw
+    self._velocities_smoothing = self.smoothing
+
+    try:
+      velocities = json.loads(raw) if raw else []
+    except (ValueError, TypeError):
+      velocities = []
+    if not isinstance(velocities, list):
+      velocities = []
+
+    if self.smoothing:
+      velocities = smooth_target_velocities(velocities, self.target_lat_accel)
+    self.target_velocities = velocities
+
+  def _read_icbm_braking(self) -> None:
+    self.icbm_braking = self.params.get_bool("SmartCruiseControlMapIcbmBraking")
+    self.icbm_brake_accel = read_float_param(self.params, "SmartCruiseControlMapIcbmBrakeAccel",
+                                             ICBM_BRAKE_ACCEL_DEFAULT, ICBM_BRAKE_ACCEL_LIMITS)
+    self.icbm_response_delay = read_float_param(self.params, "SmartCruiseControlMapIcbmResponseDelay",
+                                                ICBM_RESPONSE_DELAY_DEFAULT, ICBM_RESPONSE_DELAY_LIMITS)
 
   def get_v_target_from_control(self) -> float:
     if self.is_active:
@@ -99,13 +176,16 @@ class SmartCruiseControlMap:
   def update_params(self):
     if self.frame % int(PARAMS_UPDATE_PERIOD / DT_MDL) == 0:
       self.enabled = self.params.get_bool("SmartCruiseControlMap")
+      self.smoothing = self.params.get_bool("SmartCruiseControlMapSmoothing")
+      self._read_icbm_braking()
+      self.target_lat_accel = read_target_lat_accel(self.params)
 
   def update_calculations(self) -> None:
     self.last_position = coordinate_from_param("LastGPSPosition", self.mem_params) or Coordinate(0.0, 0.0)
     lat = self.last_position.latitude
     lon = self.last_position.longitude
 
-    self.target_velocities = velocities_from_param("MapTargetVelocities", self.mem_params) or []
+    self._load_target_velocities()
 
     if self.last_position is None or self.target_velocities is None:
       return
@@ -129,6 +209,11 @@ class SmartCruiseControlMap:
     forward_points = self.target_velocities[min_idx:]
     forward_distances = distances[min_idx:]
 
+    # braking the plan assumes: sunnypilot longitudinal, or the stock cruise's when ICBM drives the set speed
+    use_icbm_model = self.button_control and self.icbm_braking
+    target_accel = -self.icbm_brake_accel if use_icbm_model else TARGET_ACCEL
+    response_d = self.v_ego * self.icbm_response_delay if use_icbm_model else 0.
+
     # find velocities that we are within the distance we need to adjust for
     valid_velocities = []
     for i in range(len(forward_points)):
@@ -141,7 +226,7 @@ class SmartCruiseControlMap:
 
       d = forward_distances[i]
 
-      a_diff = (self.a_ego - TARGET_ACCEL)
+      a_diff = (self.a_ego - target_accel)
       accel_t = abs(a_diff / TARGET_JERK)
       min_accel_v = calculate_velocity(accel_t, TARGET_JERK, self.a_ego, self.v_ego)
 
@@ -151,8 +236,8 @@ class SmartCruiseControlMap:
         a = 0.5 * TARGET_JERK
         b = self.a_ego
         c = self.v_ego - tv
-        t_a = -1 * ((b**2 - 4 * a * c) ** 0.5 + b) / 2 * a
-        t_b = ((b**2 - 4 * a * c) ** 0.5 - b) / 2 * a
+        t_a = -1 * ((b**2 - 4 * a * c) ** 0.5 + b) / (2 * a)
+        t_b = ((b**2 - 4 * a * c) ** 0.5 - b) / (2 * a)
         if not isinstance(t_a, complex) and t_a > 0:
           t = t_a
         else:
@@ -166,21 +251,23 @@ class SmartCruiseControlMap:
         max_d = calculate_distance(t, TARGET_JERK, self.a_ego, self.v_ego)
 
         # calculate additional time needed based on target accel
-        t = abs((min_accel_v - tv) / TARGET_ACCEL)
-        max_d += calculate_distance(t, 0, TARGET_ACCEL, min_accel_v)
+        t = abs((min_accel_v - tv) / target_accel)
+        max_d += calculate_distance(t, 0, target_accel, min_accel_v)
 
-      if d < max_d + tv * TARGET_OFFSET:
-        valid_velocities.append((float(tv), tlat, tlon))
+      if d < max_d + response_d + tv * TARGET_OFFSET:
+        valid_velocities.append((float(tv), tlat, tlon, d))
 
     # Find the smallest velocity we need to adjust for
     min_v = 100.0
     target_lat = 0.0
     target_lon = 0.0
-    for tv, lat, lon in valid_velocities:
+    target_distance = 0.0
+    for tv, lat, lon, d in valid_velocities:
       if tv < min_v:
         min_v = tv
         target_lat = lat
         target_lon = lon
+        target_distance = d
 
     if self.v_target < min_v and not (self.target_lat == 0 and self.target_lon == 0):
       for i in range(len(forward_points)):
@@ -192,6 +279,7 @@ class SmartCruiseControlMap:
           continue
 
         if tlat == self.target_lat and tlon == self.target_lon and tv == self.v_target:
+          self.target_distance = forward_distances[i]
           return
 
       # not found so let's reset
@@ -202,6 +290,7 @@ class SmartCruiseControlMap:
     self.v_target = min_v
     self.target_lat = target_lat
     self.target_lon = target_lon
+    self.target_distance = target_distance
 
   def _update_state_machine(self) -> tuple[bool, bool]:
     # ENABLED, TURNING

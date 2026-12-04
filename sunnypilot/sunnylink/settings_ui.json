@@ -644,6 +644,19 @@
                   }
                 }
               ]
+            },
+            {
+              "key": "IntelligentCruiseButtonManagementBrakeBoost",
+              "widget": "toggle",
+              "title": "ICBM Brake Boost for Curves",
+              "description": "While slowing for a curve, keep the set speed about 6 mph below the car's speed so the stock cruise brakes at its strongest, then return it to the curve speed about 3 mph before reaching it. Never sets a speed above the target. Tuned on a Hyundai Ioniq 5.",
+              "visibility": [
+                {
+                  "type": "param",
+                  "key": "IntelligentCruiseButtonManagement",
+                  "equals": true
+                }
+              ]
             }
           ]
         },
@@ -979,6 +992,24 @@
               ]
             },
             {
+              "key": "SmartCruiseControlVisionCurveSpeedTarget",
+              "widget": "toggle",
+              "title": "Vision Curve Speed as Set Speed (ICBM)",
+              "description": "With ICBM, set the cruise speed to Vision's curve speed itself instead of up to about 9 mph below it while entering a curve. The car's own cruise still brakes to reach it. Has no effect with sunnypilot longitudinal control.",
+              "visibility": [
+                {
+                  "type": "param",
+                  "key": "SmartCruiseControlVision",
+                  "equals": true
+                },
+                {
+                  "type": "capability",
+                  "field": "has_icbm",
+                  "equals": true
+                }
+              ]
+            },
+            {
               "key": "SmartCruiseControlMap",
               "widget": "toggle",
               "title": "Map",
@@ -1015,6 +1046,111 @@
                       "equals": true
                     }
                   ]
+                }
+              ]
+            },
+            {
+              "key": "SmartCruiseControlMapIcbmBraking",
+              "widget": "toggle",
+              "title": "Map Braking Timing for ICBM",
+              "description": "With ICBM, start map slowdowns early enough for the stock cruise, which brakes at up to 1.0 m/s\u00b2 and takes about a second to respond, instead of assuming sunnypilot's own braking. Tuned on a Hyundai Ioniq 5.",
+              "visibility": [
+                {
+                  "type": "param",
+                  "key": "SmartCruiseControlMap",
+                  "equals": true
+                },
+                {
+                  "type": "capability",
+                  "field": "has_icbm",
+                  "equals": true
+                }
+              ]
+            },
+            {
+              "key": "SmartCruiseControlMapIcbmBrakeAccel",
+              "widget": "option",
+              "title": "ICBM Braking Strength",
+              "description": "Strongest braking your car's cruise uses when ICBM lowers the set speed. Lower values start map slowdowns earlier. Measured 1.0 on a Hyundai Ioniq 5.",
+              "min": 0.3,
+              "max": 3.0,
+              "step": 0.05,
+              "unit": "m/s\u00b2",
+              "visibility": [
+                {
+                  "type": "param",
+                  "key": "SmartCruiseControlMap",
+                  "equals": true
+                },
+                {
+                  "type": "param",
+                  "key": "SmartCruiseControlMapIcbmBraking",
+                  "equals": true
+                },
+                {
+                  "type": "capability",
+                  "field": "has_icbm",
+                  "equals": true
+                }
+              ]
+            },
+            {
+              "key": "SmartCruiseControlMapIcbmResponseDelay",
+              "widget": "option",
+              "title": "ICBM Braking Delay",
+              "description": "Time from ICBM lowering the set speed to the car braking noticeably. Higher values start map slowdowns earlier. Measured about 1.0 on a Hyundai Ioniq 5.",
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.1,
+              "unit": "second",
+              "visibility": [
+                {
+                  "type": "param",
+                  "key": "SmartCruiseControlMap",
+                  "equals": true
+                },
+                {
+                  "type": "param",
+                  "key": "SmartCruiseControlMapIcbmBraking",
+                  "equals": true
+                },
+                {
+                  "type": "capability",
+                  "field": "has_icbm",
+                  "equals": true
+                }
+              ]
+            },
+            {
+              "key": "SmartCruiseControlMapSmoothing",
+              "widget": "toggle",
+              "title": "Map Curve Smoothing",
+              "description": "Estimate curve speeds from the road's heading change over about 50 m instead of three neighboring map points, so small errors in how the road is drawn don't cause needless slowdowns. Tight curves are still detected.",
+              "visibility": [
+                {
+                  "type": "param",
+                  "key": "SmartCruiseControlMap",
+                  "equals": true
+                }
+              ]
+            },
+            {
+              "key": "SmartCruiseControlMapVisionHandoff",
+              "widget": "toggle",
+              "title": "Hand Off Close Curves to Vision",
+              "description": "Map still slows the car early for curves ahead. Once the curve is within about 5 seconds and Vision sees it too, Vision's speed can raise the map's target by up to about 10 mph. Requires both Map and Vision.",
+              "visibility": [
+                {
+                  "type": "param",
+                  "key": "SmartCruiseControlMap",
+                  "equals": true
+                }
+              ],
+              "enablement": [
+                {
+                  "type": "param",
+                  "key": "SmartCruiseControlVision",
+                  "equals": true
                 }
               ]
             }

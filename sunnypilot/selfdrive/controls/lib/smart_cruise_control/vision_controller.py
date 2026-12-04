@@ -13,6 +13,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_target import vision_output_target
 
 VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.VisionState
 
@@ -52,14 +53,16 @@ class SmartCruiseControlVision:
   output_v_target: float = V_CRUISE_UNSET
   output_a_target: float = 0.
 
-  def __init__(self):
+  def __init__(self, button_control: bool = False):
     self.params = Params()
+    self.button_control = button_control  # set speed is driven by cruise buttons (ICBM), not sunnypilot longitudinal
     self.frame = -1
     self.long_enabled = False
     self.long_override = False
     self.is_enabled = False
     self.is_active = False
     self.enabled = self.params.get_bool("SmartCruiseControlVision")
+    self.curve_speed_target = self.params.get_bool("SmartCruiseControlVisionCurveSpeedTarget")
     self.v_cruise_setpoint = 0.
 
     self.state = VisionState.disabled
@@ -71,13 +74,15 @@ class SmartCruiseControlVision:
 
   def get_v_target_from_control(self) -> float:
     if self.is_active:
-      return max(self.v_target, MIN_V) + self.a_target * _NO_OVERSHOOT_TIME_HORIZON
+      return vision_output_target(max(self.v_target, MIN_V), self.a_target, _NO_OVERSHOOT_TIME_HORIZON,
+                                  curve_speed_only=self.button_control and self.curve_speed_target)
 
     return V_CRUISE_UNSET
 
   def _update_params(self) -> None:
     if self.frame % int(PARAMS_UPDATE_PERIOD / DT_MDL) == 0:
       self.enabled = self.params.get_bool("SmartCruiseControlVision")
+      self.curve_speed_target = self.params.get_bool("SmartCruiseControlVisionCurveSpeedTarget")
 
   def _update_calculations(self, sm: messaging.SubMaster) -> None:
     if not self.long_enabled:

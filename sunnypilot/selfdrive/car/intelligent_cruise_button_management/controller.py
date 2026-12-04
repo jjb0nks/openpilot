@@ -7,7 +7,10 @@ See the LICENSE.md file in the root directory for more details.
 from cereal import car, custom
 from opendbc.car import structs, apply_hysteresis
 from openpilot.common.constants import CV
+from openpilot.common.params import Params
 from openpilot.common.realtime import DT_CTRL
+from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
+from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.brake_boost import boosted_set_speed
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import get_minimum_set_speed
 from openpilot.sunnypilot.selfdrive.car.cruise_ext import CRUISE_BUTTON_TIMER, update_manual_button_timers
 
@@ -18,6 +21,9 @@ SendButtonState = custom.IntelligentCruiseButtonManagement.SendButtonState
 ALLOWED_SPEED_THRESHOLD = 1.8  # m/s, ~4 MPH
 HYST_GAP = 0.0  # currently disabled; TODO-SP: might need to be brand-specific
 INACTIVE_TIMER = 0.4
+
+# planner sources the brake boost applies to: curve slowdowns from Smart Cruise Control
+BRAKE_BOOST_SOURCES = (LongitudinalPlanSource.sccMap, LongitudinalPlanSource.sccVision)
 
 
 SEND_BUTTONS = {
@@ -45,6 +51,11 @@ class IntelligentCruiseButtonManagement:
 
     self.cruise_button_timers = CRUISE_BUTTON_TIMER
 
+    self.params = Params()
+    self.frame = -1
+    self.brake_boost = self.params.get_bool("IntelligentCruiseButtonManagementBrakeBoost")
+    self.brake_boost_active = False
+
   @property
   def v_cruise_equal(self) -> bool:
     return self.v_target == self.v_cruise_cluster
@@ -55,7 +66,13 @@ class IntelligentCruiseButtonManagement:
 
     self.v_target_ms_last = apply_hysteresis(LP_SP.vTarget, self.v_target_ms_last, HYST_GAP * ms_conv)
 
-    self.v_target = round(self.v_target_ms_last * speed_conv)
+    v_set_ms = self.v_target_ms_last
+    if self.brake_boost and LP_SP.longitudinalPlanSource in BRAKE_BOOST_SOURCES:
+      v_set_ms, self.brake_boost_active = boosted_set_speed(self.v_target_ms_last, CS.vEgo, self.brake_boost_active)
+    else:
+      self.brake_boost_active = False
+
+    self.v_target = round(v_set_ms * speed_conv)
     self.v_cruise_min = get_minimum_set_speed(self.is_metric)
     self.v_cruise_cluster = round(CS.cruiseState.speedCluster * speed_conv)
 
@@ -118,6 +135,9 @@ class IntelligentCruiseButtonManagement:
       return
 
     self.is_metric = is_metric
+    self.frame += 1
+    if self.frame % int(PARAMS_UPDATE_PERIOD / DT_CTRL) == 0:
+      self.brake_boost = self.params.get_bool("IntelligentCruiseButtonManagementBrakeBoost")
 
     self.update_calculations(CS, LP_SP)
     self.update_readiness(CS, CC)

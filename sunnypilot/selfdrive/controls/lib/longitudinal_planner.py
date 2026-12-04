@@ -26,7 +26,8 @@ class LongitudinalPlannerSP:
     self.events_sp = EventsSP()
     self.resolver = SpeedLimitResolver()
     self.dec = DynamicExperimentalController(CP, mpc)
-    self.scc = SmartCruiseControl()
+    # ICBM drives the set speed when sunnypilot has no longitudinal control and keeps its own cruise speed
+    self.scc = SmartCruiseControl(button_control=not CP.openpilotLongitudinalControl and not CP_SP.pcmCruiseSpeed)
     self.resolver = SpeedLimitResolver()
     self.sla = SpeedLimitAssist(CP, CP_SP)
     self.generation = int(model_bundle.generation) if (model_bundle := get_active_bundle()) else None

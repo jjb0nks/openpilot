@@ -161,6 +161,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HasAcceptedTermsSP", {PERSISTENT, STRING, "0"}},
     {"HideVEgoUI", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"IntelligentCruiseButtonManagement", {PERSISTENT | BACKUP , BOOL}},
+    {"IntelligentCruiseButtonManagementBrakeBoost", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"InteractivityTimeout", {PERSISTENT | BACKUP, INT, "0"}},
     {"IsDevelopmentBranch", {CLEAR_ON_MANAGER_START, BOOL}},
     {"IsReleaseSpBranch", {CLEAR_ON_MANAGER_START, BOOL}},
@@ -266,7 +267,13 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // Smart Cruise Control
     {"MapTargetVelocities", {CLEAR_ON_ONROAD_TRANSITION, STRING}},
     {"SmartCruiseControlMap", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"SmartCruiseControlMapIcbmBraking", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"SmartCruiseControlMapIcbmBrakeAccel", {PERSISTENT | BACKUP, FLOAT, "1.0"}},
+    {"SmartCruiseControlMapIcbmResponseDelay", {PERSISTENT | BACKUP, FLOAT, "1.0"}},
+    {"SmartCruiseControlMapSmoothing", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"SmartCruiseControlMapVisionHandoff", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SmartCruiseControlVision", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"SmartCruiseControlVisionCurveSpeedTarget", {PERSISTENT | BACKUP, BOOL, "0"}},
 
     // Torque lateral control custom params
     {"CustomTorqueParams", {PERSISTENT | BACKUP , BOOL}},
