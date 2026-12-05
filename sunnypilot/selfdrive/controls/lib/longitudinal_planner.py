@@ -96,6 +96,10 @@ class LongitudinalPlannerSP:
     longitudinalPlanSP.vTarget = float(self.output_v_target)
     longitudinalPlanSP.aTarget = float(self.output_a_target)
     longitudinalPlanSP.events = self.events_sp.to_msg()
+    # wheel odometer for mapd's position filter: mapd_manager reads it from here, because carState
+    # already has the 15 readers msgq allows and one more evicts them all
+    longitudinalPlanSP.odometer = float(self.scc.map.distance_history.total)
+    longitudinalPlanSP.odometerMonoTime = int(self.scc.map.mono_time or 0)
 
     # Dynamic Experimental Control
     dec = longitudinalPlanSP.dec

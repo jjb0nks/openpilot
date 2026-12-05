@@ -196,6 +196,8 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
   aTarget @5 :Float32;
   events @6 :List(OnroadEventSP.Event);
   e2eAlerts @7 :E2eAlerts;
+  odometer @8 :Float64;            # m, wheel distance since plannerd started, at odometerMonoTime
+  odometerMonoTime @9 :UInt64;     # ns, logMonoTime of the carState the odometer was read at
 
   struct DynamicExperimentalControl {
     state @0 :DynamicExperimentalControlState;

@@ -21,14 +21,19 @@ class OsmMapData(BaseMapData):
     super().__init__()
     self.mem_params = Params("/dev/shm/params") if platform.system() != "Darwin" else self.params
 
-    # Wheel odometer + raw GPS for mapd's position filter. Not conflated: every message since the last tick is read.
+    # Wheel odometer (from plannerd, see OdometryFeed: never subscribe to carState here) + raw GPS for mapd's
+    # position filter. Not conflated: every message since the last tick is read.
     self.odometry = OdometryFeed()
     gps_service = "gpsLocationExternal" if self.params.get_bool("UbloxAvailable") else "gpsLocation"
-    self.car_state_sock = messaging.sub_sock("carState", conflate=False)
+    self.plan_sock = messaging.sub_sock("longitudinalPlanSP", conflate=False)
     self.gps_sock = messaging.sub_sock(gps_service, conflate=False)
 
   def _update_odometry(self) -> None:
-    events = [(m.logMonoTime, 'v', m.carState.vEgo) for m in messaging.drain_sock(self.car_state_sock)]
+    events = []
+    for m in messaging.drain_sock(self.plan_sock):
+      p = m.longitudinalPlanSP
+      if p.odometerMonoTime:
+        events.append((m.logMonoTime, 'o', (p.odometerMonoTime, p.odometer)))
     for m in messaging.drain_sock(self.gps_sock):
       g = getattr(m, m.which())
       events.append((m.logMonoTime, 'g', (g.latitude, g.longitude, g.horizontalAccuracy, g.speed, g.speedAccuracy, g.hasFix)))

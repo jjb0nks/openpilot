@@ -11,47 +11,82 @@ by wheel distance and corrected by GPS according to how much GPS can be trusted
 (see odometry.go in mapd). For that it needs, at the same instant: how far the wheels
 have gone, and the raw GPS fix with its reported accuracy and Doppler speed.
 
-carState comes 100 times a second and the GPS fix 10 times; this process only ticks
-once a second. So all messages since the last tick are read, in time order: wheel
-speed is integrated into an odometer, and the odometer is read off at the moment of
-the newest fix. Those go into LastGPSPosition next to the localizer position, which
-is unchanged, so a stock mapd simply ignores them.
-"""
+The wheel distance comes from longitudinalPlanSP, where plannerd publishes the running
+total it integrates from carState (20 times a second, each stamped with that carState's
+logMonoTime). It is not read from carState here: carState already has the 15 readers
+msgq allows, and a 16th evicts every reader, which starves controls and the planner.
 
-MAX_GAP = 5.0          # s, wheel speed gaps longer than this are not integrated across
-MAX_FIX_AGE = 1.5      # s, a fix older than this is not sent
+All plan and GPS messages since the last tick are read; the odometer is interpolated at
+the moment of the newest fix. Those go into LastGPSPosition next to the localizer
+position, which is unchanged, so a stock mapd simply ignores them.
+"""
+import bisect
+
+MAX_FIX_AGE = 1.5      # s, a fix older than this (relative to the newest odometer) is not sent
+HISTORY = 5.0          # s of odometer samples kept
+MAX_EXTRAPOLATE = 1.0  # s, how far past the newest odometer sample a fix may be
 
 
 class OdometryFeed:
   def __init__(self):
-    self.distance = 0.0      # m, wheel distance since this process started
-    self.last_t = None       # ns, time of the last wheel speed
-    self.last_v = 0.0        # m/s
-    self.fix = None          # newest GPS fix with the odometer at its time
+    self.samples: list[tuple[int, float]] = []  # (ns, m), increasing time
+    self.fix = None                              # newest GPS fix with the odometer at its time
 
-  def add_speed(self, t_ns: int, v_ego: float) -> None:
-    if self.last_t is not None:
-      dt = (t_ns - self.last_t) * 1e-9
-      if dt <= 0:
+  @property
+  def last_t(self):
+    return self.samples[-1][0] if self.samples else None
+
+  def add_odometer(self, t_ns: int, odometer: float) -> None:
+    if t_ns <= 0:
+      return
+    if self.samples and t_ns <= self.samples[-1][0]:
+      if odometer < self.samples[-1][1] - 1.0:  # plannerd restarted: start over
+        self.samples = []
+      else:
         return
-      if dt <= MAX_GAP:
-        self.distance += 0.5 * (v_ego + self.last_v) * dt
-    self.last_t, self.last_v = t_ns, v_ego
+    elif self.samples and odometer < self.samples[-1][1] - 1.0:
+      self.samples = []
+    self.samples.append((int(t_ns), float(odometer)))
+    while self.samples and (self.samples[-1][0] - self.samples[0][0]) * 1e-9 > HISTORY:
+      self.samples.pop(0)
 
-  def distance_at(self, t_ns: int) -> float:
-    """Odometer at t_ns, extrapolating from the last wheel speed by at most MAX_GAP."""
-    if self.last_t is None:
-      return self.distance
-    dt = min(max((t_ns - self.last_t) * 1e-9, 0.0), MAX_GAP)
-    return self.distance + self.last_v * dt
+  def _speed_near(self, i: int) -> float:
+    """Wheel speed (m/s) from the odometer samples around index i."""
+    a, b = max(i - 2, 0), min(i + 2, len(self.samples) - 1)
+    if b <= a:
+      return 0.0
+    dt = (self.samples[b][0] - self.samples[a][0]) * 1e-9
+    return (self.samples[b][1] - self.samples[a][1]) / dt if dt > 0 else 0.0
+
+  def distance_at(self, t_ns: int) -> tuple[float, float] | None:
+    """(odometer, speed) at t_ns, or None if t_ns is outside the samples."""
+    if not self.samples:
+      return None
+    ts = [s[0] for s in self.samples]
+    i = bisect.bisect_right(ts, t_ns)
+    if i == 0:
+      return None
+    if i == len(ts):
+      dt = (t_ns - ts[-1]) * 1e-9
+      if dt > MAX_EXTRAPOLATE:
+        return None
+      v = self._speed_near(len(ts) - 1)
+      return self.samples[-1][1] + v * dt, v
+    (t0, d0), (t1, d1) = self.samples[i - 1], self.samples[i]
+    f = (t_ns - t0) / (t1 - t0) if t1 > t0 else 0.0
+    return d0 + f * (d1 - d0), self._speed_near(i)
 
   def add_gps(self, t_ns: int, latitude: float, longitude: float, accuracy: float, speed: float,
               speed_accuracy: float, has_fix: bool) -> None:
-    if not has_fix or self.last_t is None:
+    if not has_fix:
       return
+    at = self.distance_at(t_ns)
+    if at is None:
+      return
+    odometer, v_ego = at
     self.fix = {
-      "odometer": self.distance_at(t_ns),
-      "vEgo": self.last_v,
+      "odometer": odometer,
+      "vEgo": v_ego,
       "monoTime": int(t_ns),
       "gps": {
         "latitude": float(latitude),
@@ -64,18 +99,22 @@ class OdometryFeed:
     }
 
   def process(self, events) -> None:
-    """events: iterable of (logMonoTime, 'v', v_ego) or (logMonoTime, 'g', gps fields tuple)."""
-    for t_ns, kind, value in sorted(events, key=lambda e: e[0]):
-      if kind == 'v':
-        self.add_speed(t_ns, value)
-      elif kind == 'g':
+    """events: iterable of (logMonoTime, 'o', (odometerMonoTime, odometer)) or (logMonoTime, 'g', gps fields tuple).
+    Odometer samples go in first, so a fix can be matched against odometer samples that arrived after it."""
+    events = sorted(events, key=lambda e: e[0])
+    for _, kind, value in events:
+      if kind == 'o':
+        self.add_odometer(*value)
+    for t_ns, kind, value in events:
+      if kind == 'g':
         self.add_gps(t_ns, *value)
 
   def payload(self) -> dict:
-    """Fields added to LastGPSPosition. Empty until wheel speed has been seen."""
-    if self.last_t is None:
+    """Fields added to LastGPSPosition. Empty until the odometer has been seen."""
+    if not self.samples:
       return {}
     if self.fix is not None and (self.last_t - self.fix["monoTime"]) * 1e-9 <= MAX_FIX_AGE:
       return dict(self.fix)
     # no recent fix: odometer only, so mapd can keep carrying the position
-    return {"odometer": self.distance, "vEgo": self.last_v, "monoTime": int(self.last_t), "gps": None}
+    t, d = self.samples[-1]
+    return {"odometer": d, "vEgo": self._speed_near(len(self.samples) - 1), "monoTime": int(t), "gps": None}
