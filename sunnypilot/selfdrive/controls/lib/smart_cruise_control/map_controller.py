@@ -136,7 +136,7 @@ class SmartCruiseControlMap:
     self.position_margin = 0.0             # m, curves are treated as this much closer
     self.position_from_mapd = False
     self.gps_status = "unavailable"        # mapd's GPS status: ok / degraded / unavailable
-    self.position_status = "ok"            # mapd's position status: ok / uncertain / untrusted
+    self.position_status = "ok"            # mapd's position status: ok / uncertain / untrusted / unavailable
 
     self.smoothing = self.params.get_bool("SmartCruiseControlMapSmoothing")
     self._read_icbm_braking()
@@ -202,7 +202,9 @@ class SmartCruiseControlMap:
     except Exception:
       mapd = None
     self.gps_status = str(mapd.get("gpsStatus", "unavailable")) if mapd else "unavailable"
-    self.position_status = str(mapd.get("positionStatus", "ok")) if mapd else "ok"
+    # without a filtered position (no GPS fix yet, or no odometry) there's nothing to call untrusted:
+    # SCC-M falls back to LastGPSPosition and the GPS status says why
+    self.position_status = (str(mapd.get("positionStatus", "ok")) if mapd.get("valid") else "unavailable") if mapd else "ok"
 
     if mapd and mapd.get("valid") and self.mono_time is not None:
       age = (self.mono_time - int(mapd.get("monoTime", 0))) * 1e-9
