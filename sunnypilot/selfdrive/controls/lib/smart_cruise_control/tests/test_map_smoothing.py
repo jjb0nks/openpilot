@@ -12,7 +12,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.map_smooth
 )
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_target import hybrid_max_curvature, vision_output_target
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_handoff import (
-  HANDOFF_DISTANCE, MAX_VISION_RAISE, handoff_map_target,
+  HANDOFF_DISTANCE, MAX_VISION_RAISE, TurnExitTracker, handoff_map_target,
 )
 
 LAT_A = 2.0
@@ -111,8 +111,12 @@ class TestVisionHandoff:
     assert handoff_map_target(14.0, 18.0, True, 92.0) == 14.0
     assert handoff_map_target(14.0, 18.0, True, HANDOFF_DISTANCE) == 18.0
 
-  def test_vision_raises_map_when_it_sees_the_curve(self):
+  def test_vision_raises_map_on_turn_exit(self):
     assert handoff_map_target(14.0, 17.0, True, 40.0) == 17.0
+
+  def test_after_vision_lets_go_raise_is_the_cap(self):
+    # once SCC-V is back to plain enabled its target is the no-limit value: only the cap applies
+    assert handoff_map_target(14.0, 70.8, True, 30.0) == 14.0 + MAX_VISION_RAISE
 
   def test_raise_is_capped(self):
     assert handoff_map_target(14.0, 40.0, True, 40.0) == 14.0 + MAX_VISION_RAISE
@@ -120,8 +124,33 @@ class TestVisionHandoff:
   def test_vision_never_lowers_map_target(self):
     assert handoff_map_target(14.0, 10.0, True, 40.0) == 14.0
 
-  def test_no_raise_when_vision_sees_no_curve(self):
+  def test_no_raise_unless_exiting(self):
+    # entering or in a turn, or no turn at all: the map's slowdown stands
     assert handoff_map_target(14.0, 255.0, False, 40.0) == 14.0
+    assert handoff_map_target(14.0, 17.0, False, 10.0) == 14.0
+
+
+class TestTurnExitTracker:
+  def run(self, states, hold=3):
+    t = TurnExitTracker(hold)
+    return [t.update(leaving=s == 'leaving', holdable=s == 'enabled') for s in states]
+
+  def test_entering_and_turning_are_not_exits(self):
+    assert self.run(['enabled', 'entering', 'turning', 'turning']) == [False] * 4
+
+  def test_leaving_is_an_exit_and_is_held(self):
+    assert self.run(['turning', 'leaving', 'enabled', 'enabled', 'enabled', 'enabled']) == \
+      [False, True, True, True, True, False]
+
+  def test_new_curve_ends_the_exit(self):
+    assert self.run(['leaving', 'enabled', 'entering', 'enabled']) == [True, True, False, False]
+
+  def test_back_into_the_turn_ends_the_exit(self):
+    assert self.run(['leaving', 'turning', 'enabled']) == [True, False, False]
+
+  def test_override_or_disable_ends_the_exit(self):
+    assert self.run(['leaving', 'overriding', 'enabled']) == [True, False, False]
+    assert self.run(['leaving', 'disabled', 'enabled']) == [True, False, False]
 
 
 class TestHybridCurvature:

@@ -18,6 +18,7 @@ from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.models.helpers import get_active_bundle
 
 DecState = custom.LongitudinalPlanSP.DynamicExperimentalControl.DynamicExperimentalControlState
+EventNameSP = custom.OnroadEventSP.EventName
 LongitudinalPlanSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
 
 
@@ -54,6 +55,12 @@ class LongitudinalPlannerSP:
 
     # Smart Cruise Control
     self.scc.update(sm, long_enabled, long_override, v_ego, a_ego, v_cruise)
+    if self.scc.map.enabled:
+      # mapd's GPS check and wheel-odometry position (only reported by mapd with the odometry patch)
+      if self.scc.map.gps_status == "degraded":
+        self.events_sp.add(EventNameSP.sccGpsDegraded)
+      if self.scc.map.position_status == "untrusted":
+        self.events_sp.add(EventNameSP.sccPositionUntrusted)
 
     # Speed Limit Resolver
     self.resolver.update(v_ego, sm)

@@ -11,11 +11,11 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_controller import SmartCruiseControlVision
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.map_controller import SmartCruiseControlMap
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_handoff import handoff_map_target
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_handoff import (
+  EXIT_HOLD_TIME, TurnExitTracker, handoff_map_target,
+)
 
 VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.VisionState
-
-HANDOFF_VISION_STATES = (VisionState.entering, VisionState.turning)
 
 
 class SmartCruiseControl:
@@ -24,6 +24,7 @@ class SmartCruiseControl:
     self.vision = SmartCruiseControlVision(button_control)
     self.map = SmartCruiseControlMap(button_control)
     self.vision_handoff = self.params.get_bool("SmartCruiseControlMapVisionHandoff")
+    self.turn_exit = TurnExitTracker(int(EXIT_HOLD_TIME / DT_MDL))
     self.frame = -1
 
   def _update_params(self) -> None:
@@ -34,11 +35,13 @@ class SmartCruiseControl:
     self.frame += 1
     self._update_params()
 
-    self.map.update(long_enabled, long_override, v_ego, a_ego, v_cruise)
+    self.map.update(long_enabled, long_override, v_ego, a_ego, v_cruise, mono_time=sm.logMonoTime['carState'])
     self.vision.update(sm, long_enabled, long_override, v_ego, a_ego, v_cruise)
 
-    # Map far, vision near: once SCC-V sees the curve SCC-M is slowing for, let it raise the map target (capped).
+    # On the way out of a turn, let SCC-V raise the map's lingering low target (capped) so the car speeds back up
+    # sooner. Not on the way in: there the map's earlier, lower target stands.
+    exiting = self.turn_exit.update(leaving=self.vision.state == VisionState.leaving,
+                                    holdable=self.vision.state == VisionState.enabled)
     if self.vision_handoff and self.map.is_active and self.vision.enabled:
       self.map.output_v_target = handoff_map_target(self.map.output_v_target, self.vision.output_v_target,
-                                                    self.vision.state in HANDOFF_VISION_STATES,
-                                                    self.map.target_distance)
+                                                    exiting, self.map.target_distance)

@@ -236,6 +236,23 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.LOW, VisualAlert.none, AudibleAlertSP.promptSingleHigh, 5.),
   },
 
+  # SCC-M: mapd's GPS check and wheel-odometry position (see mapd odometry.go)
+  EventNameSP.sccGpsDegraded: {
+    ET.WARNING: Alert(
+      "GPS Weak: Using Wheel Distance",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOW, VisualAlert.none, AudibleAlert.none, .2),
+  },
+
+  EventNameSP.sccPositionUntrusted: {
+    ET.WARNING: Alert(
+      "Map Position Uncertain",
+      "Curve slowdowns will start early",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, .2),
+  },
+
   EventNameSP.e2eChime: {
     ET.PERMANENT: Alert(
       "",

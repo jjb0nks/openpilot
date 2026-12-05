@@ -11,6 +11,9 @@ from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.navd.helpers import coordinate_from_param, Coordinate
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.map_smoothing import smooth_target_velocities
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.map_position import (
+  DistanceHistory, MAX_AGE, advance_along, parse_mapd_position, uncertainty_margin,
+)
 
 MapState = VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.MapState
 
@@ -32,10 +35,11 @@ DEFAULT_TARGET_LAT_ACCEL = 2.0  # m/s^2, mapd's default when MapTargetLatA is no
 
 # Braking model for cars whose set speed is driven by cruise buttons (ICBM). Measured on a Hyundai Ioniq 5 (CAN FD):
 # the stock cruise asks for about -0.17 m/s^2 per mph above the set speed, capped at -1.0 m/s^2, the car delivers
-# that request regardless of road grade, and braking takes about 1 s to build after the first button press.
+# that request regardless of road grade, and braking takes about 1 s to build after the first button press
+# (default allows 1.5 s, for presses the car is slow to take).
 # Both are settable (SmartCruiseControlMapIcbmBrakeAccel, SmartCruiseControlMapIcbmResponseDelay); these are defaults.
 ICBM_BRAKE_ACCEL_DEFAULT = 1.0     # m/s^2, strongest braking the stock cruise requests when the set speed drops
-ICBM_RESPONSE_DELAY_DEFAULT = 1.0  # s, from the target dropping to the car braking noticeably
+ICBM_RESPONSE_DELAY_DEFAULT = 1.5  # s, from the target dropping to the car braking noticeably
 ICBM_BRAKE_ACCEL_LIMITS = (0.3, 3.0)
 ICBM_RESPONSE_DELAY_LIMITS = (0.0, 5.0)
 
@@ -125,6 +129,15 @@ class SmartCruiseControlMap:
     self.target_distance = 0.0  # m, straight-line distance to the point that sets v_target
     self.frame = -1
 
+    # position from mapd's wheel odometry + GPS filter (MapdPosition), when it is running
+    self.distance_history = DistanceHistory()
+    self.mono_time = None
+    self.position_sigma = 0.0              # m, along-road uncertainty of the position used
+    self.position_margin = 0.0             # m, curves are treated as this much closer
+    self.position_from_mapd = False
+    self.gps_status = "unavailable"        # mapd's GPS status: ok / degraded / unavailable
+    self.position_status = "ok"            # mapd's position status: ok / uncertain / untrusted
+
     self.smoothing = self.params.get_bool("SmartCruiseControlMapSmoothing")
     self._read_icbm_braking()
     self.target_lat_accel = read_target_lat_accel(self.params)
@@ -153,7 +166,9 @@ class SmartCruiseControlMap:
     if not isinstance(velocities, list):
       velocities = []
 
-    if self.smoothing:
+    # mapd with the odometry patch smooths itself and marks the entries
+    already_smoothed = any(isinstance(p, dict) and p.get("smoothed") for p in velocities)
+    if self.smoothing and not already_smoothed:
       velocities = smooth_target_velocities(velocities, self.target_lat_accel)
     self.target_velocities = velocities
 
@@ -180,12 +195,36 @@ class SmartCruiseControlMap:
       self._read_icbm_braking()
       self.target_lat_accel = read_target_lat_accel(self.params)
 
+  def _read_position(self) -> Coordinate:
+    """mapd's filtered position moved forward by the wheel distance since; LastGPSPosition otherwise."""
+    try:
+      mapd = parse_mapd_position(self.mem_params.get("MapdPosition"))
+    except Exception:
+      mapd = None
+    self.gps_status = str(mapd.get("gpsStatus", "unavailable")) if mapd else "unavailable"
+    self.position_status = str(mapd.get("positionStatus", "ok")) if mapd else "ok"
+
+    if mapd and mapd.get("valid") and self.mono_time is not None:
+      age = (self.mono_time - int(mapd.get("monoTime", 0))) * 1e-9
+      ds = self.distance_history.distance_since(int(mapd.get("monoTime", 0))) if 0 <= age <= MAX_AGE else None
+      if ds is not None:
+        points = [(p["latitude"], p["longitude"]) for p in self.target_velocities
+                  if isinstance(p, dict) and not (p.get("latitude", 0) == 0 and p.get("longitude", 0) == 0)]
+        lat, lon = advance_along(points, float(mapd["latitude"]), float(mapd["longitude"]), float(mapd.get("bearing", 0.0)), ds)
+        self.position_from_mapd = True
+        self.position_sigma = float(mapd.get("sigma", 0.0))
+        return Coordinate(lat, lon)
+
+    self.position_from_mapd = False
+    self.position_sigma = 0.0
+    return coordinate_from_param("LastGPSPosition", self.mem_params) or Coordinate(0.0, 0.0)
+
   def update_calculations(self) -> None:
-    self.last_position = coordinate_from_param("LastGPSPosition", self.mem_params) or Coordinate(0.0, 0.0)
+    self._load_target_velocities()
+    self.last_position = self._read_position()
+    self.position_margin = uncertainty_margin(self.position_sigma)
     lat = self.last_position.latitude
     lon = self.last_position.longitude
-
-    self._load_target_velocities()
 
     if self.last_position is None or self.target_velocities is None:
       return
@@ -254,7 +293,8 @@ class SmartCruiseControlMap:
         t = abs((min_accel_v - tv) / target_accel)
         max_d += calculate_distance(t, 0, target_accel, min_accel_v)
 
-      if d < max_d + response_d + tv * TARGET_OFFSET:
+      # an uncertain position counts the curve as closer, so braking starts early rather than late
+      if d - self.position_margin < max_d + response_d + tv * TARGET_OFFSET:
         valid_velocities.append((float(tv), tlat, tlon, d))
 
     # Find the smallest velocity we need to adjust for
@@ -332,7 +372,11 @@ class SmartCruiseControlMap:
 
     return enabled, active
 
-  def update(self, long_enabled: bool, long_override: bool, v_ego, a_ego, v_cruise) -> None:
+  def update(self, long_enabled: bool, long_override: bool, v_ego, a_ego, v_cruise, mono_time: int | None = None) -> None:
+    """mono_time: carState logMonoTime (ns), to move mapd's position forward by the wheel distance since."""
+    if mono_time is not None:
+      self.mono_time = mono_time
+      self.distance_history.add(mono_time, v_ego)
     self.long_enabled = long_enabled
     self.long_override = long_override
     self.v_ego = v_ego

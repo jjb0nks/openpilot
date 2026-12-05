@@ -1111,7 +1111,7 @@
               "key": "SmartCruiseControlMapIcbmResponseDelay",
               "widget": "option",
               "title": "ICBM Braking Delay",
-              "description": "Time from ICBM lowering the set speed to the car braking noticeably. Higher values start map slowdowns earlier. Measured about 1.0 on a Hyundai Ioniq 5.",
+              "description": "Time from ICBM lowering the set speed to the car braking noticeably. Higher values start map slowdowns earlier. Measured about 1.0 on a Hyundai Ioniq 5; default 1.5 allows for presses the car is slow to take.",
               "min": 0.0,
               "max": 5.0,
               "step": 0.1,
@@ -1150,8 +1150,8 @@
             {
               "key": "SmartCruiseControlMapVisionHandoff",
               "widget": "toggle",
-              "title": "Hand Off Close Curves to Vision",
-              "description": "Map still slows the car early for curves ahead. Once the curve is within about 50 m (165 ft) and Vision sees it too, Vision's speed can raise the map's target by up to about 10 mph. Requires both Map and Vision.",
+              "title": "Hand Off Turn Exits to Vision",
+              "description": "Map's slowdown into curves stands. On the way out of a turn, while Vision sees the road straightening, Vision can raise the map's target by up to about 10 mph for map points within about 50 m (165 ft), so the car speeds back up sooner. Requires both Map and Vision.",
               "visibility": [
                 {
                   "type": "param",
