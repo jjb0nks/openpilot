@@ -220,6 +220,10 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       maxPredictedLateralAccel @4 :Float32;
       enabled @5 :Bool;
       active @6 :Bool;
+      confidence @7 :Float32; # Oxford: 0..1, how much to trust the camera curve estimate.
+      vAllowed @8 :Float32; # Oxford: fastest comfortable speed now for the road the camera sees (m/s).
+      curveDistance @9 :Float32; # Oxford: distance to the point that limits vAllowed (m).
+      sightDistance @10 :Float32; # Oxford: how far ahead the model path reaches (m).
     }
 
     struct Map {
@@ -228,6 +232,9 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       aTarget @2 :Float32;
       enabled @3 :Bool;
       active @4 :Bool;
+      targetDistance @5 :Float32; # Oxford: distance to the map point vTarget is for (m).
+      vTargetArbitrated @6 :Float32; # Oxford: map target after a confident camera estimate may raise it.
+      raisedByVision @7 :Bool; # Oxford: true when the camera raised the map target.
     }
 
     enum VisionState {

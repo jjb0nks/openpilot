@@ -3,7 +3,15 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
+
+Oxford rewrite: the controller now reads the road curvature along the driving
+model's predicted path (yaw rate / speed vs distance), works out the fastest speed
+that still lets us brake gently into the tightest point ahead, and publishes a
+confidence score so the planner can let a confident camera estimate raise a lower
+map-based target. Math lives in vision_curve.py.
 """
+from collections import deque
+
 import numpy as np
 
 import cereal.messaging as messaging
@@ -13,35 +21,30 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import vision_curve as vc
 
 VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.VisionState
 
 ACTIVE_STATES = (VisionState.entering, VisionState.turning, VisionState.leaving)
 ENABLED_STATES = (VisionState.enabled, VisionState.overriding, *ACTIVE_STATES)
 
-_ENTERING_PRED_LAT_ACC_TH = 1.3  # Predicted Lat Acc threshold to trigger entering turn state.
-_ABORT_ENTERING_PRED_LAT_ACC_TH = 1.1  # Predicted Lat Acc threshold to abort entering state if speed drops.
+# State machine hysteresis. GUESS values.
+_ENTER_MARGIN = 1.0      # m/s. Start a cycle when the allowed speed is this far below current/cruise speed.
+_ABORT_MARGIN = 2.5      # m/s. Abort ENTERING when the allowed speed climbs back this far above v_ego.
+_TURNING_TIME = 1.5      # s. Limiting point closer than this (in time) counts as being in the curve.
+_TURNING_MIN_DIST = 15.  # m.
+_LEAVING_MARGIN = 1.0    # m/s. Allowed speed within this of v_ego (or below) means the curve still limits us.
+_EXIT_MARGIN = 2.0       # m/s. TURNING -> LEAVING once allowed speed is this far above v_ego (hysteresis).
 
-_TURNING_LAT_ACC_TH = 1.6  # Lat Acc threshold to trigger turning state.
+# Output shaping.
+_V_FILTER_TAU = 0.5      # s. Light filter on the raw estimate to stop frame noise reaching ICBM.
+_LEAVING_ACC = 0.6       # m/s^2. How fast the target may rise again on the way out. GUESS.
+_A_TARGET_TIME = 2.0     # s. a_target = (v_target - v_ego) / this, clipped.
+_A_TARGET_MIN = -1.5
+_A_TARGET_MAX = 0.6
 
-_LEAVING_LAT_ACC_TH = 1.3  # Lat Acc threshold to trigger leaving turn state.
-_FINISH_LAT_ACC_TH = 1.1  # Lat Acc threshold to trigger the end of the turn cycle.
-
-_A_LAT_REG_MAX = 2.  # Maximum lateral acceleration
-
-_NO_OVERSHOOT_TIME_HORIZON = 4.  # s. Time to use for velocity desired based on a_target when not overshooting.
-
-# Lookup table for the minimum smooth deceleration during the ENTERING state
-# depending on the actual maximum absolute lateral acceleration predicted on the turn ahead.
-_ENTERING_SMOOTH_DECEL_V = [-0.2, -1.]  # min decel value allowed on ENTERING state
-_ENTERING_SMOOTH_DECEL_BP = [1.3, 3.]  # absolute value of lat acc ahead
-
-# Lookup table for the acceleration for the TURNING state
-# depending on the current lateral acceleration of the vehicle.
-_TURNING_ACC_V = [0.5, 0., -0.4]  # acc value
-_TURNING_ACC_BP = [1.5, 2.3, 3.]  # absolute value of current lat acc
-
-_LEAVING_ACC = 0.5  # Conformable acceleration to regain speed while leaving a turn.
+_CONF_HISTORY = int(1.0 / DT_MDL)  # 1 s of estimates for the consistency check
+_CONF_TAU = 0.5          # s. Smoothing on the published confidence.
 
 
 class SmartCruiseControlVision:
@@ -66,14 +69,35 @@ class SmartCruiseControlVision:
     self.current_lat_acc = 0.
     self.max_pred_lat_acc = 0.
 
+    self.estimate: vc.CurveEstimate | None = None
+    self.v_allowed = V_CRUISE_UNSET     # filtered raw estimate
+    self.v_out = V_CRUISE_UNSET         # rate-limited output while active
+    self.confidence = 0.
+    self._history: deque[float] = deque(maxlen=_CONF_HISTORY)
+
+  # --- public helpers used by the planner --------------------------------------
+
+  @property
+  def valid(self) -> bool:
+    return self.estimate is not None and self.is_enabled
+
+  @property
+  def sight_dist(self) -> float:
+    return self.estimate.sight_dist if self.estimate is not None else 0.
+
+  @property
+  def curve_dist(self) -> float:
+    return self.estimate.curve_dist if self.estimate is not None else 0.
+
   def get_a_target_from_control(self) -> float:
     return self.a_target
 
   def get_v_target_from_control(self) -> float:
     if self.is_active:
-      return max(self.v_target, MIN_V) + self.a_target * _NO_OVERSHOOT_TIME_HORIZON
-
+      return max(self.v_out, MIN_V)
     return V_CRUISE_UNSET
+
+  # --- update ------------------------------------------------------------------
 
   def _update_params(self) -> None:
     if self.frame % int(PARAMS_UPDATE_PERIOD / DT_MDL) == 0:
@@ -81,107 +105,102 @@ class SmartCruiseControlVision:
 
   def _update_calculations(self, sm: messaging.SubMaster) -> None:
     if not self.long_enabled:
+      self.estimate = None
+      self._history.clear()
+      self.confidence = 0.
       return
+
+    model = sm['modelV2']
+    current_curvature = sm['controlsState'].curvature
+    self.current_lat_acc = self.v_ego ** 2 * abs(current_curvature)
+
+    dist = np.array(model.position.x)
+    yaw_rate = np.array(model.orientationRate.z)
+    vel = np.array(model.velocity.x)
+    n = min(len(dist), len(yaw_rate), len(vel))
+    if n < 2:
+      self.estimate = None
+      return
+
+    est = vc.estimate(dist[:n], yaw_rate[:n], vel[:n], self.v_ego, current_curvature)
+    self.estimate = est
+    self.max_pred_lat_acc = est.max_pred_lat_acc
+
+    # light low-pass so frame jitter does not reach the cruise buttons
+    if self.v_allowed == V_CRUISE_UNSET:
+      self.v_allowed = est.v_allowed
     else:
-      rate_plan = np.array(np.abs(sm['modelV2'].orientationRate.z))
-      vel_plan = np.array(sm['modelV2'].velocity.x)
+      alpha = DT_MDL / (DT_MDL + _V_FILTER_TAU)
+      self.v_allowed += alpha * (est.v_allowed - self.v_allowed)
 
-      self.current_lat_acc = self.v_ego ** 2 * abs(sm['controlsState'].curvature)
+    # confidence
+    self._history.append(est.v_allowed)
+    yaw_std = np.array(model.orientationRate.zStd)[:n] if len(model.orientationRate.zStd) else None
+    lane_probs = list(model.laneLineProbs)[1:3]
+    c_now = vc.model_confidence(yaw_rate[:n], yaw_std, lane_probs) * vc.consistency_confidence(np.array(self._history))
+    alpha_c = DT_MDL / (DT_MDL + _CONF_TAU)
+    self.confidence += alpha_c * (c_now - self.confidence)
 
-      # get the maximum lat accel from the model
-      predicted_lat_accels = rate_plan * vel_plan
-      self.max_pred_lat_acc = np.percentile(predicted_lat_accels, 97)
-
-      # get the maximum curve based on the current velocity
-      v_ego = max(self.v_ego, 0.1)  # ensure a value greater than 0 for calculations
-      max_curve = self.max_pred_lat_acc / (v_ego**2)
-
-      # Get the target velocity for the maximum curve
-      self.v_target = (_A_LAT_REG_MAX / max_curve) ** 0.5
+  def _in_curve(self) -> bool:
+    # The limiting point is close AND it is actually limiting us (on a straight road the
+    # limiting point is trivially at 0 m, but v_allowed is then well above v_ego).
+    est = self.estimate
+    return est is not None and self.v_allowed <= self.v_ego + _LEAVING_MARGIN and \
+      est.curve_dist <= max(_TURNING_MIN_DIST, self.v_ego * _TURNING_TIME)
 
   def _update_state_machine(self) -> tuple[bool, bool]:
-    # ENABLED, ENTERING, TURNING, LEAVING, OVERRIDING
+    v_ref = min(self.v_ego, self.v_cruise_setpoint) if self.v_cruise_setpoint > 0 else self.v_ego
+
     if self.state != VisionState.disabled:
-      # longitudinal and feature disable always have priority in a non-disabled state
       if not self.long_enabled or not self.enabled:
         self.state = VisionState.disabled
       elif self.long_override:
         self.state = VisionState.overriding
+      elif self.estimate is None:
+        self.state = VisionState.enabled
 
-      else:
-        # ENABLED
-        if self.state == VisionState.enabled:
-          # Do not enter a turn control cycle if the speed is low.
-          if self.v_ego <= MIN_V:
-            pass
-          # If significant lateral acceleration is predicted ahead, then move to Entering turn state.
-          elif self.max_pred_lat_acc >= _ENTERING_PRED_LAT_ACC_TH:
-            self.state = VisionState.entering
+      elif self.state == VisionState.enabled:
+        if self.v_ego > MIN_V and self.v_allowed < v_ref - _ENTER_MARGIN:
+          self.state = VisionState.turning if self._in_curve() else VisionState.entering
 
-        # OVERRIDING
-        elif self.state == VisionState.overriding:
-          if not self.long_override:
-            self.state = VisionState.enabled
+      elif self.state == VisionState.overriding:
+        self.state = VisionState.enabled
 
-        # ENTERING
-        elif self.state == VisionState.entering:
-          # Transition to Turning if current lateral acceleration is over the threshold.
-          if self.current_lat_acc >= _TURNING_LAT_ACC_TH:
-            self.state = VisionState.turning
-          # Abort if the predicted lateral acceleration drops
-          elif self.max_pred_lat_acc < _ABORT_ENTERING_PRED_LAT_ACC_TH:
-            self.state = VisionState.enabled
-
-        # TURNING
-        elif self.state == VisionState.turning:
-          # Transition to Leaving if current lateral acceleration drops below a threshold.
-          if self.current_lat_acc <= _LEAVING_LAT_ACC_TH:
-            self.state = VisionState.leaving
-
-        # LEAVING
-        elif self.state == VisionState.leaving:
-          # Transition back to Turning if current lateral acceleration goes back over the threshold.
-          if self.current_lat_acc >= _TURNING_LAT_ACC_TH:
-            self.state = VisionState.turning
-          # Finish if current lateral acceleration goes below a threshold.
-          elif self.current_lat_acc < _FINISH_LAT_ACC_TH:
-            self.state = VisionState.enabled
-
-    # DISABLED
-    elif self.state == VisionState.disabled:
-      if self.long_enabled and self.enabled:
-        if self.long_override:
-          self.state = VisionState.overriding
-        else:
+      elif self.state == VisionState.entering:
+        if self._in_curve():
+          self.state = VisionState.turning
+        elif self.v_allowed > self.v_ego + _ABORT_MARGIN:
           self.state = VisionState.enabled
 
-    enabled = self.state in ENABLED_STATES
-    active = self.state in ACTIVE_STATES
+      elif self.state == VisionState.turning:
+        if self.v_allowed > self.v_ego + _EXIT_MARGIN:
+          self.state = VisionState.leaving
 
-    return enabled, active
+      elif self.state == VisionState.leaving:
+        if self.v_allowed < self.v_ego - _ENTER_MARGIN:
+          self.state = VisionState.turning if self._in_curve() else VisionState.entering
+        # Done once the rate-limited target has caught up with what the road allows.
+        elif self.v_out >= min(self.v_allowed, self.v_cruise_setpoint) - 0.1:
+          self.state = VisionState.enabled
+
+    elif self.long_enabled and self.enabled:
+      self.state = VisionState.overriding if self.long_override else VisionState.enabled
+
+    return self.state in ENABLED_STATES, self.state in ACTIVE_STATES
 
   def _update_solution(self) -> float:
-    # DISABLED, ENABLED, OVERRIDING
     if self.state not in ACTIVE_STATES:
-      # when not overshooting, calculate v_turn as the speed at the prediction horizon when following
-      # the smooth deceleration.
-      a_target = self.a_ego
-    # ENTERING
-    elif self.state == VisionState.entering:
-      # when not overshooting, target a smooth deceleration in preparation for a sharp turn to come.
-      a_target = np.interp(self.max_pred_lat_acc, _ENTERING_SMOOTH_DECEL_BP, _ENTERING_SMOOTH_DECEL_V)
-    # TURNING
-    elif self.state == VisionState.turning:
-      # When turning, we provide a target acceleration that is comfortable for the lateral acceleration felt.
-      a_target = np.interp(self.current_lat_acc, _TURNING_ACC_BP, _TURNING_ACC_V)
-    # LEAVING
-    elif self.state == VisionState.leaving:
-      # When leaving, we provide a comfortable acceleration to regain speed.
-      a_target = _LEAVING_ACC
-    else:
-      raise NotImplementedError(f"SCC-V state not supported: {self.state}")
+      self.v_out = max(self.v_ego, self.v_allowed) if self.v_allowed != V_CRUISE_UNSET else self.v_ego
+      return self.a_ego
 
-    return a_target
+    # Drops follow the estimate straight away (safety); rises are rate limited so
+    # the car rolls back on smoothly and ICBM is not asked to chase noise.
+    if self.v_allowed <= self.v_out:
+      self.v_out = self.v_allowed
+    else:
+      self.v_out = min(self.v_allowed, self.v_out + _LEAVING_ACC * DT_MDL)
+
+    return float(np.clip((self.v_out - self.v_ego) / _A_TARGET_TIME, _A_TARGET_MIN, _A_TARGET_MAX))
 
   def update(self, sm: messaging.SubMaster, long_enabled: bool, long_override: bool, v_ego: float, a_ego: float,
              v_cruise_setpoint: float) -> None:
@@ -196,6 +215,7 @@ class SmartCruiseControlVision:
 
     self.is_enabled, self.is_active = self._update_state_machine()
     self.a_target = self._update_solution()
+    self.v_target = self.v_out
 
     self.output_v_target = self.get_v_target_from_control()
     self.output_a_target = self.get_a_target_from_control()

@@ -65,7 +65,7 @@ class LongitudinalPlannerSP:
     targets = {
       LongitudinalPlanSource.cruise: (v_cruise, a_ego),
       LongitudinalPlanSource.sccVision: (self.scc.vision.output_v_target, self.scc.vision.output_a_target),
-      LongitudinalPlanSource.sccMap: (self.scc.map.output_v_target, self.scc.map.output_a_target),
+      LongitudinalPlanSource.sccMap: (self.scc.map_v_target, self.scc.map.output_a_target),  # Oxford: may be raised by vision
       LongitudinalPlanSource.speedLimitAssist: (self.sla.output_v_target, self.sla.output_a_target),
     }
 
@@ -106,6 +106,10 @@ class LongitudinalPlannerSP:
     sccVision.maxPredictedLateralAccel = float(self.scc.vision.max_pred_lat_acc)
     sccVision.enabled = self.scc.vision.is_enabled
     sccVision.active = self.scc.vision.is_active
+    sccVision.confidence = float(self.scc.vision.confidence)
+    sccVision.vAllowed = float(self.scc.vision.v_allowed)
+    sccVision.curveDistance = float(self.scc.vision.curve_dist)
+    sccVision.sightDistance = float(self.scc.vision.sight_dist)
     # Map Control
     sccMap = smartCruiseControl.map
     sccMap.state = self.scc.map.state
@@ -113,6 +117,9 @@ class LongitudinalPlannerSP:
     sccMap.aTarget = float(self.scc.map.output_a_target)
     sccMap.enabled = self.scc.map.is_enabled
     sccMap.active = self.scc.map.is_active
+    sccMap.targetDistance = float(self.scc.map.target_dist)
+    sccMap.vTargetArbitrated = float(self.scc.map_v_target)
+    sccMap.raisedByVision = self.scc.vision_raised_map
 
     # Speed Limit
     speedLimit = longitudinalPlanSP.speedLimit

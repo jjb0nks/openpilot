@@ -82,6 +82,7 @@ class SmartCruiseControlMap:
     self.v_cruise = 0
     self.target_lat = 0.0
     self.target_lon = 0.0
+    self.target_dist = 0.0  # m, straight-line distance to the point the current v_target is for (Oxford)
     self.frame = -1
 
     self.last_position = coordinate_from_param("LastGPSPosition", self.mem_params) or Coordinate(0.0, 0.0)
@@ -203,6 +204,12 @@ class SmartCruiseControlMap:
     self.target_lat = target_lat
     self.target_lon = target_lon
 
+  def _distance_to_target(self) -> float:
+    if self.target_lat == 0.0 and self.target_lon == 0.0:
+      return 0.0
+    return distance_to_point(self.last_position.latitude * TO_RADIANS, self.last_position.longitude * TO_RADIANS,
+                             self.target_lat * TO_RADIANS, self.target_lon * TO_RADIANS)
+
   def _update_state_machine(self) -> tuple[bool, bool]:
     # ENABLED, TURNING
     if self.state != MapState.disabled:
@@ -252,6 +259,7 @@ class SmartCruiseControlMap:
 
     self.update_params()
     self.update_calculations()
+    self.target_dist = self._distance_to_target()
 
     self.is_enabled, self.is_active = self._update_state_machine()
 
