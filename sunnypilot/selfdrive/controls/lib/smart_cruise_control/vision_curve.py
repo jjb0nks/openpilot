@@ -12,12 +12,14 @@ from dataclasses import dataclass
 import numpy as np
 
 # Comfortable lateral acceleration by speed. Drivers accept more lateral g on slow,
-# tight curves and less at highway speed. Low-speed points are fit to jude's own manual
-# driving on Santa Cruz mountain roads (oxford-data baseline: R 40-70 m at ~30 mph,
-# p50 peak 3.2 m/s^2; R 100-150 m at ~36 mph, 2.2 m/s^2), set a little under his
-# numbers. Points above ~20 m/s have no data yet. GUESS beyond 20 m/s.
-A_LAT_COMFORT_BP = [8., 13., 18., 25., 36.]   # m/s  (~18, 29, 40, 56, 80 mph)
-A_LAT_COMFORT_V = [3.4, 3.1, 2.5, 2.0, 1.5]    # m/s^2
+# tight curves and less at highway speed. Fit from jude's raw rlogs (route
+# 00000011--28aa0866e5, 30 manual bends, cruise off, no lead): his apex lateral accel
+# is p50 3.2 m/s^2 at 13-16 m/s and 2.75 at 16-19 m/s. The camera reads curves a bit
+# gentler than they are, so the table sits near his p25; with it the camera's curve
+# speed is a median 0.99x his own speed, and slower than him on half the bends.
+# GUESS outside 13-19 m/s (no data yet, highway especially).
+A_LAT_COMFORT_BP = [8., 14.5, 17.5, 25., 36.]   # m/s  (~18, 32, 39, 56, 80 mph)
+A_LAT_COMFORT_V = [3.0, 2.7, 2.3, 1.9, 1.5]     # m/s^2
 
 # Deceleration used to work out how early to start slowing for a curve ahead.
 # GUESS: ~0.1 g is a gentle "lift and roll" feel; stock Hyundai ACC shapes the rest.
@@ -30,12 +32,12 @@ T_CURVE_LEAD = 1.0  # s
 # Ignore curvature this small (radius > 1 km). Removes noise on straight roads.
 MIN_CURVATURE = 1e-3  # 1/m
 
-# Replay on jude's drives: model curvature is within ~10% of the road out to 2 s ahead,
+# Replay on jude's raw rlogs: model curvature is within ~10% of the road out to 2 s ahead,
 # ~26% at 2-4 s, and 55-90% off beyond 4 s. Only the first ~4 s (index 20 of the 33
 # model points, T_IDXS[20] = 3.9 s) is trusted enough to overrule the map.
 # Error grows with time ahead, not distance: binned by distance it changes a lot with
-# speed (45-60 m: 87% off at 8-13 m/s, 26% at 16-25 m/s), binned by time it doesn't
-# (3-4 s: 36% / 33% / 31%). A distance cap is added only as caution for highway speeds,
+# speed (45-60 m: 62% off at 8-13 m/s, 24% at 16-25 m/s), binned by time it doesn't
+# (3-4 s: 23% / 33% / 31%). A distance cap is added only as caution for highway speeds,
 # where we have no data yet. GUESS: 120 m (bites above 30 m/s / 67 mph).
 TRUST_IDX = 20
 TRUST_MAX_DIST = 120.  # m
