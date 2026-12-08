@@ -11,11 +11,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-# Comfortable lateral acceleration by speed. Naturalistic-driving studies show
-# drivers accept more lateral g on slow, tight curves and less at highway speed.
-# GUESS: shape from published driver studies, values not yet tuned on this car.
-A_LAT_COMFORT_BP = [8., 15., 22., 30., 36.]   # m/s  (~29, 54, 79, 108, 130 km/h)
-A_LAT_COMFORT_V = [2.8, 2.4, 2.0, 1.7, 1.5]    # m/s^2
+# Comfortable lateral acceleration by speed. Drivers accept more lateral g on slow,
+# tight curves and less at highway speed. Low-speed points are fit to jude's own manual
+# driving on Santa Cruz mountain roads (oxford-data baseline: R 40-70 m at ~30 mph,
+# p50 peak 3.2 m/s^2; R 100-150 m at ~36 mph, 2.2 m/s^2), set a little under his
+# numbers. Points above ~20 m/s have no data yet. GUESS beyond 20 m/s.
+A_LAT_COMFORT_BP = [8., 13., 18., 25., 36.]   # m/s  (~18, 29, 40, 56, 80 mph)
+A_LAT_COMFORT_V = [3.4, 3.1, 2.5, 2.0, 1.5]    # m/s^2
 
 # Deceleration used to work out how early to start slowing for a curve ahead.
 # GUESS: ~0.1 g is a gentle "lift and roll" feel; stock Hyundai ACC shapes the rest.
@@ -28,6 +30,11 @@ T_CURVE_LEAD = 1.0  # s
 # Ignore curvature this small (radius > 1 km). Removes noise on straight roads.
 MIN_CURVATURE = 1e-3  # 1/m
 
+# Replay on jude's drives: model curvature is within ~10% of the road out to 2 s ahead,
+# ~26% at 2-4 s, and 55-90% off beyond 4 s. Only the first ~4 s (index 20 of the 33
+# model points, T_IDXS[20] = 3.9 s) is trusted enough to overrule the map.
+TRUST_IDX = 20
+
 # Points closer than this use the measured car curvature instead of the model,
 # because the model's first few points mostly echo the current state.
 NEAR_DIST = 5.0  # m
@@ -39,7 +46,7 @@ class CurveEstimate:
   v_curve: float            # m/s, comfortable speed at the tightest point ahead
   curve_dist: float         # m, distance to the point that limits v_allowed
   max_curvature: float      # 1/m, tightest curvature ahead
-  sight_dist: float         # m, how far ahead the model path reaches
+  sight_dist: float         # m, how far ahead the model path is trusted (TRUST_IDX)
   max_pred_lat_acc: float   # m/s^2, lat accel at the tightest point if we kept current speed
   dist: np.ndarray | None = None      # m, path points
   v_curve_pts: np.ndarray | None = None  # m/s, comfortable speed at each path point
@@ -105,7 +112,7 @@ def estimate(dist: np.ndarray, yaw_rate: np.ndarray, velocity: np.ndarray, v_ego
     v_curve=float(v_curve[i_max]),
     curve_dist=float(dist[i_lim]),
     max_curvature=float(k[i_max]),
-    sight_dist=float(dist[-1]) if len(dist) else 0.,
+    sight_dist=float(dist[min(TRUST_IDX, len(dist) - 1)]) if len(dist) else 0.,
     max_pred_lat_acc=float(v_ego ** 2 * k[i_max]),
     dist=dist,
     v_curve_pts=v_curve,
@@ -154,7 +161,7 @@ V_CRUISE_UNSET = 255  # same as selfdrive/car/cruise.py; kept local so this file
 CONF_OVERRIDE_START = 0.55   # below this, the map target stands as is
 CONF_OVERRIDE_FULL = 0.85    # at or above this, the camera's speed is used in full
 MAX_RAISE_FRAC = 0.35        # never raise the map target by more than 35%
-SIGHT_MARGIN = 0.9           # the map's curve must lie within 90% of the camera's sight distance
+SIGHT_MARGIN = 1.0           # the map's curve must lie within the camera's trusted distance
 MATCH_WINDOW = 40.           # m. Compare map and camera around the map's curve point +/- this (GPS + OSM error).
 
 

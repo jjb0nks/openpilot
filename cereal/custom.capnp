@@ -223,7 +223,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       confidence @7 :Float32; # Oxford: 0..1, how much to trust the camera curve estimate.
       vAllowed @8 :Float32; # Oxford: fastest comfortable speed now for the road the camera sees (m/s).
       curveDistance @9 :Float32; # Oxford: distance to the point that limits vAllowed (m).
-      sightDistance @10 :Float32; # Oxford: how far ahead the model path reaches (m).
+      sightDistance @10 :Float32; # Oxford: how far ahead the model path is trusted (~4 s) (m).
     }
 
     struct Map {
