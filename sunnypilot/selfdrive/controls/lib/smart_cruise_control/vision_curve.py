@@ -33,7 +33,12 @@ MIN_CURVATURE = 1e-3  # 1/m
 # Replay on jude's drives: model curvature is within ~10% of the road out to 2 s ahead,
 # ~26% at 2-4 s, and 55-90% off beyond 4 s. Only the first ~4 s (index 20 of the 33
 # model points, T_IDXS[20] = 3.9 s) is trusted enough to overrule the map.
+# Error grows with time ahead, not distance: binned by distance it changes a lot with
+# speed (45-60 m: 87% off at 8-13 m/s, 26% at 16-25 m/s), binned by time it doesn't
+# (3-4 s: 36% / 33% / 31%). A distance cap is added only as caution for highway speeds,
+# where we have no data yet. GUESS: 120 m (bites above 30 m/s / 67 mph).
 TRUST_IDX = 20
+TRUST_MAX_DIST = 120.  # m
 
 # Points closer than this use the measured car curvature instead of the model,
 # because the model's first few points mostly echo the current state.
@@ -112,7 +117,7 @@ def estimate(dist: np.ndarray, yaw_rate: np.ndarray, velocity: np.ndarray, v_ego
     v_curve=float(v_curve[i_max]),
     curve_dist=float(dist[i_lim]),
     max_curvature=float(k[i_max]),
-    sight_dist=float(dist[min(TRUST_IDX, len(dist) - 1)]) if len(dist) else 0.,
+    sight_dist=min(float(dist[min(TRUST_IDX, len(dist) - 1)]), TRUST_MAX_DIST) if len(dist) else 0.,
     max_pred_lat_acc=float(v_ego ** 2 * k[i_max]),
     dist=dist,
     v_curve_pts=v_curve,
